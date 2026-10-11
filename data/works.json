@@ -49,6 +49,16 @@
       "category": "05 / 编剧与政企影像",
       "onTree": true,
       "case": "films"
+    },
+    {
+      "id": "life-cfo",
+      "title": "美好人生 CFO",
+      "cover": "assets/life-cfo-cover.svg",
+      "summary": "个人 AI 驾驶舱 · 业务建模、确认机制与工程验证",
+      "visible": true,
+      "category": "06 / AI 工程实践",
+      "onTree": true,
+      "case": "life-cfo"
     }
   ]
 }
