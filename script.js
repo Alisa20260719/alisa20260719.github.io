@@ -1,6 +1,77 @@
 const stage=document.getElementById('box-stage'),openButton=document.getElementById('open-box'),lid=document.getElementById('lid'),world=document.getElementById('inner-world'),replay=document.getElementById('replay'),motion=document.getElementById('motion'),note=document.getElementById('box-note');let opened=false;
 function revealWorld(){if(opened){stage.scrollIntoView({behavior:'smooth',block:'center'});return}opened=true;stage.classList.add('open');lid.tabIndex=-1;lid.setAttribute('aria-hidden','true');world.setAttribute('aria-hidden','false');world.querySelectorAll('button').forEach(b=>b.tabIndex=0);openButton.innerHTML='探索盒中物件 <span>↗</span>';note.textContent='轻触物件探索作品；点击人物了解我。轻触书本，走进阅读迷宫。轻触地图，展开旅行足迹。音乐与运动，等待解锁。';replay.hidden=false;motion.hidden=false;}
-function openWorld(){revealWorld()}
+// Keep the closed lid visible until the two shared image assets are decoded.
+let worldLoading;
+function decodeSceneImage(path,{priority='auto',timeout=12000}={}){
+ return new Promise((resolve,reject)=>{
+  const image=new Image();
+  image.fetchPriority=priority;
+  let timer;
+  const clear=()=>{clearTimeout(timer);image.onload=image.onerror=null};
+  const done=()=>{clear();resolve()};
+  const fail=()=>{clear();reject(new Error('Scene image unavailable: '+path))};
+  timer=setTimeout(fail,timeout);
+  image.onload=()=>{if(image.decode)image.decode().then(done,done);else done()};
+  image.onerror=fail;
+  image.src=asset(path);
+ });
+}
+function attachSceneImages(container){
+ container.querySelectorAll('[data-scene-src],[data-scene-href]').forEach(element=>{
+  for(const key of ['src','href']){
+   const attr='data-scene-'+key;
+   if(element.hasAttribute(attr)){
+    element.setAttribute(key,asset(element.getAttribute(attr)));
+    element.removeAttribute(attr);
+   }
+  }
+ });
+}
+function primeWorld(priority='auto'){
+ if(!worldLoading){
+  const paths=[...new Set([...world.querySelectorAll('img[data-scene-src]')].map(image=>image.getAttribute('data-scene-src')))];
+  worldLoading=Promise.all(paths.map(path=>decodeSceneImage(path,{priority})))
+    .then(()=>attachSceneImages(world))
+    .catch(error=>{worldLoading=null;throw error});
+ }
+ return worldLoading;
+}
+let openingRequested=false;
+async function openWorld(){
+ if(opened){revealWorld();return}
+ if(openingRequested)return;
+ openingRequested=true;
+ stage.setAttribute('aria-busy','true');
+ openButton.firstChild.textContent='正在打开盒子… ';
+ note.textContent='开盒画面正在载入。你也可以直接看作品。';
+ try{
+  await primeWorld('high');
+  revealWorld();
+  openButton.removeAttribute('aria-label');
+ }catch{
+  openButton.firstChild.textContent='再试一次 ';
+  note.textContent='开盒画面暂未加载，请重试，或直接看作品。';
+ }finally{
+  stage.removeAttribute('aria-busy');
+  openingRequested=false;
+ }
+}
+function scheduleWorldWarmup(){
+ // Never compete with the first visual paint or preload on data-saving connections.
+ if(navigator.connection?.saveData||/^(slow-)?2g$/.test(navigator.connection?.effectiveType||''))return;
+ const warm=()=>primeWorld('low').catch(()=>{});
+ setTimeout(()=>{if('requestIdleCallback' in window)requestIdleCallback(warm,{timeout:1500});else warm()},1200);
+}
+if(document.readyState==='complete')scheduleWorldWarmup();
+else window.addEventListener('load',scheduleWorldWarmup,{once:true});
+document.querySelector('[data-direct-work]').addEventListener('click',event=>{
+ if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+ const work=document.getElementById('work');
+ event.preventDefault();
+ if(location.hash!=='#work')history.pushState(null,'','#work');
+ work.focus({preventScroll:true});
+ work.scrollIntoView({behavior:'instant',block:'start'});
+});
 openButton.addEventListener('click',openWorld);lid.addEventListener('click',()=>{openWorld();openButton.focus({preventScroll:true})});
 replay.addEventListener('click',()=>{opened=false;stage.classList.remove('open','paused','video-opened','playing-opening');motion.textContent='暂停动效';motion.setAttribute('aria-pressed','false');lid.tabIndex=0;lid.removeAttribute('aria-hidden');world.setAttribute('aria-hidden','true');world.querySelectorAll('button').forEach(b=>b.tabIndex=-1);openButton.innerHTML='打开我的世界 <span>＋</span>';note.textContent='一个盒子，装着创作，也装着生活。';replay.hidden=true;motion.hidden=true;openButton.focus({preventScroll:true})});
 motion.addEventListener('click',()=>{const paused=stage.classList.toggle('paused');motion.setAttribute('aria-pressed',String(paused));motion.textContent=paused?'播放动效':'暂停动效'});
@@ -59,8 +130,6 @@ galleryCards.forEach(card=>{
  card.addEventListener('pointerleave',clear);card.addEventListener('blur',clear);
 });
 
-// Resolve local imagery inside the SVG mask in the standalone edition too.
-document.querySelectorAll('.object-glow-layer image, .gallery-backfill image, .frame-picture image').forEach(im=>im.setAttribute('href',asset(im.getAttribute('href'))));
 const galleryViewport=document.querySelector('.gallery-viewport');if(innerWidth<700)galleryViewport.scrollLeft=(galleryViewport.scrollWidth-galleryViewport.clientWidth)/2;
 
 // Unpublished personal chapters remain explorable without pretending content is ready.
@@ -74,7 +143,25 @@ function showLockedChapter(key, source){
 }
 
 // Pause the gallery while it is outside the viewport; honour the visitor's pause control.
-const galleryObserver=new IntersectionObserver(entries=>entries.forEach(e=>space.classList.toggle('gallery-offscreen',!e.isIntersecting)),{threshold:.05});galleryObserver.observe(space);
+let galleryLoading;
+function loadGallery(){
+ if(!galleryLoading){
+  const paths=[...new Set([...space.querySelectorAll('[data-scene-src],[data-scene-href]')].map(element=>element.getAttribute('data-scene-src')||element.getAttribute('data-scene-href')))];
+  galleryLoading=Promise.all(paths.map(path=>decodeSceneImage(path,{priority:'low'})))
+    .then(()=>attachSceneImages(space))
+    .catch(()=>{galleryLoading=null});
+ }
+ return galleryLoading;
+}
+const galleryPreloadObserver=new IntersectionObserver(entries=>{
+ if(entries.some(e=>e.isIntersecting))loadGallery();
+},{rootMargin:'160px 0px'});
+galleryPreloadObserver.observe(space);
+const galleryObserver=new IntersectionObserver(entries=>entries.forEach(e=>{
+ space.classList.toggle('gallery-offscreen',!e.isIntersecting);
+ if(e.isIntersecting)loadGallery();
+}),{threshold:.05});
+galleryObserver.observe(space);
 motion.addEventListener('click',()=>space.classList.toggle('gallery-paused',stage.classList.contains('paused')));
 
 replay.addEventListener('click',()=>{space.classList.remove('gallery-paused');tree.classList.remove('tree-paused')});
